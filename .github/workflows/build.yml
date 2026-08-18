@@ -1,31 +1,72 @@
-name: Build APK
+name: Build Android APK
 
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          node-version: '20'
-          
-      - name: Install PWA Builder
-        run: npm install -g @pwabuilder/cli
-        
-      - name: Build APK
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Create Android project from HTML
         run: |
-          pwabuilder build --platform android
-          
+          mkdir -p app/src/main/assets
+          cp index.html app/src/main/assets/
+          cp style.css app/src/main/assets/ 2>/dev/null || true
+          cp script.js app/src/main/assets/ 2>/dev/null || true
+          # 生成最小 AndroidManifest.xml
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.wechat.simulator">
+              <application android:label="微信模拟器" android:icon="@mipmap/ic_launcher">
+                  <activity android:name="android.app.Activity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      - name: Build APK with Gradle
+        run: |
+          # 使用 Android 内置的打包工具 aapt
+          mkdir -p build/obj build/apk
+          # 用 aapt 打包资源
+          aapt package -f -M app/src/main/AndroidManifest.xml \
+            -S /dev/null -I $ANDROID_HOME/platforms/android-34/android.jar \
+            -F build/wechat-simulator.unaligned.apk app/src/main/assets/
+          # 对齐和签名（调试签名）
+          $ANDROID_HOME/build-tools/34.0.0/zipalign -f 4 build/wechat-simulator.unaligned.apk build/wechat-simulator.apk
+          $ANDROID_HOME/build-tools/34.0.0/apksigner sign --ks debug.keystore \
+            --ks-pass pass:android --key-pass pass:android \
+            --ks-key-alias androiddebugkey build/wechat-simulator.apk
+          # 生成 debug keystore（如果不存在）
+          if [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug, O=Android, C=US" \
+              -storepass android -keypass android
+          fi
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: wechat-simulator-debug
-          path: |
-            ./*.apk
-            ./*.aab
+          path: build/wechat-simulator.apk
